@@ -37,13 +37,17 @@
     border-color: #ff8866;
     font-weight: bold;
   }
+  #device-pull { background: #7a2525; color: #fff; border-color: #b94a4a; }
 </style>
 </head>
 <body>
 <div id="ui">
   <div><strong>Controls:</strong> CLICK = Fire &nbsp;|&nbsp; SPACE = Drop Bomb &nbsp;|&nbsp; R = Add NPC</div>
-  <div>NPCs run from nearby weapons. Drag the Katana to cut; the Buzz Saw shreds on contact.</div>
+  <div>NPCs run from nearby weapons. Drag the Katana to cut; the Buzz Saw shreds on contact. Set up the chain device to suspend one NPC, then pull.</div>
   <button class="weapon-btn" id="spawn-npc">+ Add NPC</button>
+  <button class="weapon-btn" id="device-setup">Set Up Chain Device</button>
+  <button class="weapon-btn" id="device-pull" hidden>Pull Chains</button>
+  <div id="device-status" aria-live="polite"></div>
   <div class="weapons">
     <button class="weapon-btn active" data-weapon="knife">[1] Knife</button>
     <button class="weapon-btn" data-weapon="shotgun">[2] Shotgun</button>
@@ -248,6 +252,89 @@ function damageNpcPart(part, amount) {
   return false;
 }
 
+let activeDeviceNpc = null;
+const deviceSetupButton = document.getElementById('device-setup');
+const devicePullButton = document.getElementById('device-pull');
+const deviceStatus = document.getElementById('device-status');
+
+function setupChainDevice() {
+  const center = { x: canvas.width / 2, y: Math.max(130, Math.min(canvas.height * 0.38, canvas.height - 180)) };
+  const npc = npcs
+    .filter(candidate => !candidate.device && candidate.parts.every(part => !part.isDestroyed))
+    .sort((a, b) =>
+      Vector.magnitude(Vector.sub(a.torso.position, center)) -
+      Vector.magnitude(Vector.sub(b.torso.position, center))
+    )[0];
+
+  if (!npc) {
+    deviceStatus.textContent = 'No intact NPC is available.';
+    return;
+  }
+
+  const offsets = [
+    { x: 0, y: -49 },
+    { x: 0, y: 0 },
+    { x: -22, y: -4 },
+    { x: 22, y: -4 },
+    { x: -9, y: 49 },
+    { x: 9, y: 49 }
+  ];
+  npc.parts.forEach((part, index) => {
+    if (part.isFrozen) {
+      part.isFrozen = false;
+      Body.setStatic(part, false);
+      part.render.fillStyle = part.originalColor || '#ff9999';
+    }
+    Body.setPosition(part, { x: center.x + offsets[index].x, y: center.y + offsets[index].y });
+    Body.setAngle(part, 0);
+    Body.setVelocity(part, { x: 0, y: 0 });
+    Body.setAngularVelocity(part, 0);
+  });
+
+  const attachmentPoints = [
+    { part: npc.parts[2], point: { x: -6, y: -8 }, direction: { x: -1, y: -0.15 } },
+    { part: npc.parts[3], point: { x: 6, y: -8 }, direction: { x: 1, y: -0.15 } },
+    { part: npc.parts[4], point: { x: -3, y: 21 }, direction: { x: -0.55, y: 1 } },
+    { part: npc.parts[5], point: { x: 3, y: 21 }, direction: { x: 0.55, y: 1 } }
+  ];
+  const ropes = attachmentPoints.map(({ part, point, direction }) => {
+    const anchorPosition = Vector.add(part.position, Vector.rotate(point, part.angle));
+    const anchor = Bodies.circle(
+      anchorPosition.x + direction.x * 22,
+      anchorPosition.y + direction.y * 22,
+      3,
+      { isStatic: true, label: 'deviceAnchor', collisionFilter: { mask: 0 }, render: { visible: false } }
+    );
+    const rope = Constraint.create({
+      bodyA: part,
+      pointA: point,
+      bodyB: anchor,
+      pointB: { x: 0, y: 0 },
+      length: 22,
+      stiffness: 0.9,
+      damping: 0.18,
+      render: { visible: false }
+    });
+    World.add(world, anchor);
+    Composite.add(npc.composite, rope);
+    return { part, point, direction, anchor, rope, origin: { x: anchor.position.x, y: anchor.position.y } };
+  });
+
+  npc.device = { ropes, elapsed: 0, limbsReleased: false };
+  activeDeviceNpc = npc;
+  deviceSetupButton.disabled = true;
+  devicePullButton.hidden = false;
+  devicePullButton.disabled = false;
+  deviceStatus.textContent = 'One NPC is suspended. Pull the chains when ready.';
+}
+
+function pullDeviceChains() {
+  if (!activeDeviceNpc || !activeDeviceNpc.device || activeDeviceNpc.device.elapsed > 0) return;
+  activeDeviceNpc.device.elapsed = 1;
+  devicePullButton.disabled = true;
+  deviceStatus.textContent = 'The chains are pulling...';
+}
+
 Events.on(engine, 'afterUpdate', () => {
   const threats = Composite.allBodies(world).filter(body =>
     ['knife', 'pellet', 'rocket', 'machineBullet', 'sniperRound', 'hammer', 'buzzsaw', 'grenade', 'bomb', 'freezeBolt'].includes(body.label)
@@ -255,6 +342,7 @@ Events.on(engine, 'afterUpdate', () => {
   threats.push(...blackHoles.map(hole => ({ position: { x: hole.x, y: hole.y } })));
   if (katanaDrag) threats.push({ position: katanaDrag.position });
   npcs.forEach(npc => {
+    if (npc.device) return;
     if (npc.torso.isDestroyed) return;
     let nearestThreat = null;
     let nearestDistance = 380;
@@ -387,6 +475,38 @@ Events.on(engine, 'beforeUpdate', () => {
       triggerExplosion(hole.x, hole.y, 160, 0.075);
       blackHoles.splice(i, 1);
     }
+  }
+});
+
+Events.on(engine, 'beforeUpdate', event => {
+  if (!activeDeviceNpc || !activeDeviceNpc.device || activeDeviceNpc.device.elapsed <= 0) return;
+  const npc = activeDeviceNpc;
+  const device = npc.device;
+  device.elapsed += event.delta;
+  const progress = Math.min(1, device.elapsed / 1850);
+  device.ropes.forEach(({ anchor, direction, origin }) => {
+    Body.setPosition(anchor, {
+      x: origin.x + direction.x * progress * 230,
+      y: origin.y + direction.y * progress * 230
+    });
+  });
+
+  if (!device.limbsReleased && device.elapsed >= 1850) {
+    device.ropes.forEach(({ anchor, rope }) => {
+      Composite.remove(npc.composite, rope);
+      World.remove(world, anchor);
+    });
+    device.ropes = [];
+    [npc.parts[2], npc.parts[3], npc.parts[4], npc.parts[5]].forEach(part => shredNpcPart(part));
+    device.limbsReleased = true;
+  }
+  if (device.elapsed >= 2450) {
+    [npc.parts[0], npc.parts[1]].forEach(part => shredNpcPart(part));
+    npc.device = null;
+    activeDeviceNpc = null;
+    deviceSetupButton.disabled = false;
+    devicePullButton.hidden = true;
+    deviceStatus.textContent = 'The device cycle is complete.';
   }
 });
 
@@ -658,6 +778,24 @@ Events.on(engine, 'collisionActive', event => {
 /* Visual Effects Rendering */
 Events.on(render, 'afterRender', () => {
 const ctx = render.context;
+  npcs.forEach(npc => {
+    if (!npc.device) return;
+    npc.device.ropes.forEach(({ part, point, anchor }) => {
+      const start = Vector.add(part.position, Vector.rotate(point, part.angle));
+      ctx.save();
+      ctx.strokeStyle = '#9aa3aa';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(anchor.position.x, anchor.position.y);
+      ctx.stroke();
+      ctx.fillStyle = '#c4cbd0';
+      ctx.beginPath();
+      ctx.arc(anchor.position.x, anchor.position.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  });
 Composite.allBodies(world).forEach(b => {
 if (b.label === 'rocket') {
 ctx.save();
@@ -834,6 +972,8 @@ window.addEventListener('mouseup', () => { katanaDrag = null; });
 document.getElementById('spawn-npc').addEventListener('click', () => {
   createNpc(80 + Math.random() * Math.max(1, canvas.width - 160), 200);
 });
+deviceSetupButton.addEventListener('click', setupChainDevice);
+devicePullButton.addEventListener('click', pullDeviceChains);
 document.addEventListener('keydown', e => {
 if (e.code === 'Space') {
 e.preventDefault();
