@@ -42,6 +42,7 @@
 <body>
 <div id="ui">
   <div><strong>Controls:</strong> CLICK = Fire &nbsp;|&nbsp; SPACE = Drop Bomb &nbsp;|&nbsp; R = Respawn Ragdoll</div>
+  <div>Repeated hits can break limbs; heavy hits can sever them.</div>
   <div class="weapons">
     <button class="weapon-btn active" data-weapon="knife">[1] Knife</button>
     <button class="weapon-btn" data-weapon="shotgun">[2] Shotgun</button>
@@ -135,27 +136,27 @@ function createRagdoll(x, y) {
   };
 
   const head = Bodies.circle(x, y - 49, 18, {
-    ...limbOptions, originalColor: '#ff9999',
+    ...limbOptions, partName: 'head', damage: 0, damageLimit: 22, originalColor: '#ff9999',
     render: { fillStyle: '#ff9999' }
   });
   const torso = Bodies.rectangle(x, y, 32, 60, {
-    ...limbOptions, originalColor: '#99ff99',
+    ...limbOptions, partName: 'torso', damage: 0, damageLimit: Infinity, originalColor: '#99ff99',
     render: { fillStyle: '#99ff99' }
   });
   const leftArm = Bodies.rectangle(x - 22, y - 4, 12, 40, {
-    ...limbOptions, chamfer: { radius: 5 }, originalColor: '#9999ff',
+    ...limbOptions, partName: 'arm', damage: 0, damageLimit: 26, chamfer: { radius: 5 }, originalColor: '#9999ff',
     render: { fillStyle: '#9999ff' }
   });
   const rightArm = Bodies.rectangle(x + 22, y - 4, 12, 40, {
-    ...limbOptions, chamfer: { radius: 5 }, originalColor: '#9999ff',
+    ...limbOptions, partName: 'arm', damage: 0, damageLimit: 26, chamfer: { radius: 5 }, originalColor: '#9999ff',
     render: { fillStyle: '#9999ff' }
   });
   const leftLeg = Bodies.rectangle(x - 9, y + 49, 13, 44, {
-    ...limbOptions, chamfer: { radius: 5 }, originalColor: '#ffcc99',
+    ...limbOptions, partName: 'leg', damage: 0, damageLimit: 30, chamfer: { radius: 5 }, originalColor: '#ffcc99',
     render: { fillStyle: '#ffcc99' }
   });
   const rightLeg = Bodies.rectangle(x + 9, y + 49, 13, 44, {
-    ...limbOptions, chamfer: { radius: 5 }, originalColor: '#ffcc99',
+    ...limbOptions, partName: 'leg', damage: 0, damageLimit: 30, chamfer: { radius: 5 }, originalColor: '#ffcc99',
     render: { fillStyle: '#ffcc99' }
   });
 
@@ -173,6 +174,23 @@ function createRagdoll(x, y) {
   ragdollComposite = Composite.create({ label: 'Ragdoll' });
   Composite.add(ragdollComposite, [head, torso, leftArm, rightArm, leftLeg, rightLeg, ...joints]);
   World.add(world, ragdollComposite);
+}
+
+function severRagdollPart(part) {
+  if (!ragdollComposite || !part.partName || part.partName === 'torso') return false;
+  const jointIndex = ragdollJoints.findIndex(joint => joint.bodyA === part || joint.bodyB === part);
+  if (jointIndex === -1) return false;
+
+  const [joint] = ragdollJoints.splice(jointIndex, 1);
+  Composite.remove(ragdollComposite, joint);
+  part.collisionFilter.group = 0;
+  return true;
+}
+
+function damageRagdollPart(part, amount) {
+  if (!part.partName || part.partName === 'torso' || !Number.isFinite(part.damageLimit)) return;
+  part.damage += amount;
+  if (part.damage >= part.damageLimit) severRagdollPart(part);
 }
 
 Events.on(engine, 'afterUpdate', () => {
@@ -216,6 +234,7 @@ function triggerExplosion(x, y, radius = 190, forcePower = 0.085, knockback = 0)
       }
       const force = forcePower * (1 - dist / radius);
       Body.applyForce(b, b.position, { x: (dx / dist) * force, y: (dy / dist) * force });
+      if (b.label === 'ragdoll') damageRagdollPart(b, force * 180);
       // Optional immediate velocity impulse makes powerful blasts feel responsive.
       if (knockback > 0) {
         const falloff = Math.pow(1 - dist / radius, 0.65);
@@ -420,6 +439,7 @@ if (bodyA.label === 'knife' && bodyB.label === 'ragdoll') {
 if (knife && target && !knife.isStuck) {
   knife.isStuck = true;
   knife.collisionFilter.mask = 0; // stop it hitting the ragdoll repeatedly
+  damageRagdollPart(target, 30);
   const contact = (pair.collision.supports && pair.collision.supports[0]) || knife.position;
   const pointA = Vector.rotate(Vector.sub(contact, knife.position), -knife.angle);
   const pointB = Vector.rotate(Vector.sub(contact, target.position), -target.angle);
@@ -441,12 +461,17 @@ if (knife && target && !knife.isStuck) {
 }
 // New projectile impacts: add a strong, directional hit to the struck limb.
 const impactProjectile = [bodyA, bodyB].find(b =>
-  b.label === 'machineBullet' || b.label === 'sniperRound' || b.label === 'hammer'
+  b.label === 'pellet' || b.label === 'machineBullet' || b.label === 'sniperRound' || b.label === 'hammer'
 );
 const impactTarget = [bodyA, bodyB].find(b => b.label === 'ragdoll');
 if (impactProjectile && impactTarget) {
+  const damage = impactProjectile.label === 'sniperRound' ? 32 :
+                 impactProjectile.label === 'hammer' ? 34 :
+                 impactProjectile.label === 'pellet' ? 9 : 8;
+  damageRagdollPart(impactTarget, damage);
   const strength = impactProjectile.label === 'sniperRound' ? 22 :
-                   impactProjectile.label === 'hammer' ? 30 : 7;
+                   impactProjectile.label === 'hammer' ? 30 :
+                   impactProjectile.label === 'pellet' ? 4 : 7;
   const speed = Math.max(1, Vector.magnitude(impactProjectile.velocity));
   const direction = Vector.normalise(impactProjectile.velocity);
   Body.setVelocity(impactTarget, {
