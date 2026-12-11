@@ -38,12 +38,13 @@
     font-weight: bold;
   }
   #device-pull { background: #7a2525; color: #fff; border-color: #b94a4a; }
+  .weapon-btn.danger { background: #632121; color: #fff; border-color: #a63b3b; }
 </style>
 </head>
 <body>
 <div id="ui">
   <div><strong>Controls:</strong> CLICK = Fire &nbsp;|&nbsp; SPACE = Drop Bomb &nbsp;|&nbsp; R = Add NPC</div>
-  <div>NPCs run from nearby weapons. Drag the Katana to cut; the Buzz Saw shreds on contact. Set up the chain device to suspend one NPC, then pull.</div>
+  <div>NPCs run from nearby weapons. Drag the Katana to cut; use C for the press and T for spike traps. Set up the chain device, then pull.</div>
   <button class="weapon-btn" id="spawn-npc">+ Add NPC</button>
   <button class="weapon-btn" id="device-setup">Set Up Chain Device</button>
   <button class="weapon-btn" id="device-pull" hidden>Pull Chains</button>
@@ -61,6 +62,8 @@
     <button class="weapon-btn" data-weapon="shockwave">[0] Shockwave</button>
     <button class="weapon-btn" data-weapon="katana">[K] Katana (drag)</button>
     <button class="weapon-btn" data-weapon="buzzsaw">[B] Buzz Saw</button>
+    <button class="weapon-btn danger" data-weapon="crusher">[C] Crush Press</button>
+    <button class="weapon-btn danger" data-weapon="spikes">[T] Spike Trap</button>
   </div>
 </div>
 <canvas id="world"></canvas>
@@ -245,6 +248,11 @@ function shredNpcPart(part, impulse = { x: 0, y: 0 }) {
   return true;
 }
 
+function destroyNpc(npc) {
+  if (!npc) return;
+  npc.parts.forEach(part => shredNpcPart(part));
+}
+
 function damageNpcPart(part, amount) {
   if (!part.partName || part.isDestroyed || !Number.isFinite(part.damageLimit)) return false;
   part.damage += amount;
@@ -337,7 +345,7 @@ function pullDeviceChains() {
 
 Events.on(engine, 'afterUpdate', () => {
   const threats = Composite.allBodies(world).filter(body =>
-    ['knife', 'pellet', 'rocket', 'machineBullet', 'sniperRound', 'hammer', 'buzzsaw', 'grenade', 'bomb', 'freezeBolt'].includes(body.label)
+    ['knife', 'pellet', 'rocket', 'machineBullet', 'sniperRound', 'hammer', 'buzzsaw', 'grenade', 'bomb', 'freezeBolt', 'crusher', 'spikeTrap'].includes(body.label)
   );
   threats.push(...blackHoles.map(hole => ({ position: { x: hole.x, y: hole.y } })));
   if (katanaDrag) threats.push({ position: katanaDrag.position });
@@ -483,15 +491,15 @@ Events.on(engine, 'beforeUpdate', event => {
   const npc = activeDeviceNpc;
   const device = npc.device;
   device.elapsed += event.delta;
-  const progress = Math.min(1, device.elapsed / 1850);
+  const progress = Math.min(1, device.elapsed / 700);
   device.ropes.forEach(({ anchor, direction, origin }) => {
     Body.setPosition(anchor, {
-      x: origin.x + direction.x * progress * 230,
-      y: origin.y + direction.y * progress * 230
+      x: origin.x + direction.x * progress * 300,
+      y: origin.y + direction.y * progress * 300
     });
   });
 
-  if (!device.limbsReleased && device.elapsed >= 1850) {
+  if (!device.limbsReleased && device.elapsed >= 700) {
     device.ropes.forEach(({ anchor, rope }) => {
       Composite.remove(npc.composite, rope);
       World.remove(world, anchor);
@@ -500,7 +508,7 @@ Events.on(engine, 'beforeUpdate', event => {
     [npc.parts[2], npc.parts[3], npc.parts[4], npc.parts[5]].forEach(part => shredNpcPart(part));
     device.limbsReleased = true;
   }
-  if (device.elapsed >= 2450) {
+  if (device.elapsed >= 900) {
     [npc.parts[0], npc.parts[1]].forEach(part => shredNpcPart(part));
     npc.device = null;
     activeDeviceNpc = null;
@@ -624,6 +632,31 @@ function throwBuzzsaw(startX, startY, targetX, targetY) {
   setTimeout(() => World.remove(world, saw), 6000);
 }
 
+function dropCrusher(x, y) {
+  const crusher = Bodies.rectangle(x, Math.max(40, y - 210), 112, 34, {
+    density: 0.08,
+    friction: 0.85,
+    restitution: 0,
+    label: 'crusher',
+    render: { fillStyle: '#77818a', strokeStyle: '#d0d5d9', lineWidth: 3 }
+  });
+  Body.setVelocity(crusher, { x: 0, y: 10 });
+  World.add(world, crusher);
+  setTimeout(() => World.remove(world, crusher), 5000);
+}
+
+function placeSpikeTrap(x, y) {
+  const trap = Bodies.rectangle(x, y, 112, 18, {
+    isStatic: true,
+    isSensor: true,
+    label: 'spikeTrap',
+    hitNpcs: new Set(),
+    render: { fillStyle: '#494f55', strokeStyle: '#aab2b8', lineWidth: 2 }
+  });
+  World.add(world, trap);
+  setTimeout(() => World.remove(world, trap), 12000);
+}
+
 function throwGrenade(startX, startY, targetX, targetY) {
 const angle = Math.atan2(targetY - startY, targetX - startX);
 const speed = 17;
@@ -690,6 +723,18 @@ function cutWithBuzzsaw(saw, part) {
 Events.on(engine, 'collisionStart', event => {
 event.pairs.forEach(pair => {
 const { bodyA, bodyB } = pair;
+const crusher = [bodyA, bodyB].find(body => body.label === 'crusher');
+const crusherTarget = [bodyA, bodyB].find(body => body.label === 'npcPart');
+if (crusher && crusherTarget && !crusherTarget.isDestroyed) {
+  destroyNpc(crusherTarget.npc);
+  World.remove(world, crusher);
+}
+const trap = [bodyA, bodyB].find(body => body.label === 'spikeTrap');
+const trapTarget = [bodyA, bodyB].find(body => body.label === 'npcPart');
+if (trap && trapTarget && !trap.hitNpcs.has(trapTarget.npc)) {
+  trap.hitNpcs.add(trapTarget.npc);
+  destroyNpc(trapTarget.npc);
+}
 const saw = [bodyA, bodyB].find(body => body.label === 'buzzsaw');
 const sawTarget = [bodyA, bodyB].find(body => body.label === 'npcPart');
 if (saw && sawTarget) cutWithBuzzsaw(saw, sawTarget);
@@ -778,6 +823,28 @@ Events.on(engine, 'collisionActive', event => {
 /* Visual Effects Rendering */
 Events.on(render, 'afterRender', () => {
 const ctx = render.context;
+Composite.allBodies(world).forEach(body => {
+  if (body.label !== 'spikeTrap' && body.label !== 'crusher') return;
+  ctx.save();
+  ctx.translate(body.position.x, body.position.y);
+  ctx.rotate(body.angle);
+  ctx.fillStyle = body.label === 'spikeTrap' ? '#d2d8dd' : '#4b5359';
+  for (let x = -45; x <= 45; x += 18) {
+    ctx.beginPath();
+    if (body.label === 'spikeTrap') {
+      ctx.moveTo(x - 7, -7);
+      ctx.lineTo(x, -25);
+      ctx.lineTo(x + 7, -7);
+    } else {
+      ctx.moveTo(x - 7, 17);
+      ctx.lineTo(x, 29);
+      ctx.lineTo(x + 7, 17);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+});
   npcs.forEach(npc => {
     if (!npc.device) return;
     npc.device.ropes.forEach(({ part, point, anchor }) => {
@@ -953,6 +1020,10 @@ throwHammer(startX, startY, targetX, targetY);
 triggerExplosion(targetX, targetY, 210, 0.24, 17);
 } else if (currentWeapon === 'buzzsaw') {
 throwBuzzsaw(startX, startY, targetX, targetY);
+} else if (currentWeapon === 'crusher') {
+dropCrusher(targetX, targetY);
+} else if (currentWeapon === 'spikes') {
+placeSpikeTrap(targetX, targetY);
 }
 });
 canvas.addEventListener('mousemove', e => {
@@ -1004,6 +1075,10 @@ setWeapon('shockwave');
 setWeapon('katana');
 } else if (e.key.toLowerCase() === 'b') {
 setWeapon('buzzsaw');
+} else if (e.key.toLowerCase() === 'c') {
+setWeapon('crusher');
+} else if (e.key.toLowerCase() === 't') {
+setWeapon('spikes');
 }
 });
 /* Mouse Drag, Cleanup & Resize */
